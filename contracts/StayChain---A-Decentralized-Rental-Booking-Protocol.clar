@@ -9,10 +9,13 @@
 (define-constant err-not-listing-host (err u108))
 (define-constant err-booking-not-active (err u109))
 (define-constant err-insufficient-payment (err u110))
+(define-constant err-invalid-date-range (err u111))
+(define-constant err-pricing-rule-not-found (err u112))
 
 (define-data-var next-listing-id uint u1)
 (define-data-var next-booking-id uint u1)
 (define-data-var platform-fee-rate uint u250)
+(define-data-var next-pricing-rule-id uint u1)
 
 (define-map listings uint {
     host: principal,
@@ -47,6 +50,17 @@
 
 (define-map escrowed-funds uint uint)
 
+(define-map pricing-rules uint {
+    listing-id: uint,
+    start-date: uint,
+    end-date: uint,
+    price-per-night: uint,
+    active: bool,
+    created-at: uint
+})
+
+(define-map listing-pricing-rules uint (list 20 uint))
+
 (define-public (create-listing (title (string-ascii 100)) (metadata-uri (string-ascii 200)) (price-per-night uint))
     (let ((listing-id (var-get next-listing-id)))
         (asserts! (> price-per-night u0) err-invalid-amount)
@@ -58,6 +72,7 @@
             available: true,
             created-at: stacks-block-height
         })
+        (map-set listing-pricing-rules listing-id (list))
         (var-set next-listing-id (+ listing-id u1))
         (ok listing-id)
     )
@@ -75,7 +90,8 @@
     (let (
         (listing (unwrap! (map-get? listings listing-id) err-listing-not-found))
         (nights (- check-out check-in))
-        (total-amount (* nights (get price-per-night listing)))
+        (dynamic-price (get-dynamic-pricing listing-id check-in check-out))
+        (total-amount (* nights dynamic-price))
         (platform-fee (/ (* total-amount (var-get platform-fee-rate)) u10000))
         (booking-id (var-get next-booking-id))
     )
@@ -209,5 +225,124 @@
         )
             (ok {total-amount: total-amount, platform-fee: platform-fee, grand-total: (+ total-amount platform-fee)})
         )
+    )
+)
+
+(define-public (create-pricing-rule (listing-id uint) (start-date uint) (end-date uint) (price-per-night uint))
+    (let (
+        (listing (unwrap! (map-get? listings listing-id) err-listing-not-found))
+        (rule-id (var-get next-pricing-rule-id))
+        (current-rules (default-to (list) (map-get? listing-pricing-rules listing-id)))
+    )
+        (asserts! (is-eq (get host listing) tx-sender) err-not-authorized)
+        (asserts! (< start-date end-date) err-invalid-date-range)
+        (asserts! (> price-per-night u0) err-invalid-amount)
+        (asserts! (< (len current-rules) u20) err-invalid-amount)
+        
+        (map-set pricing-rules rule-id {
+            listing-id: listing-id,
+            start-date: start-date,
+            end-date: end-date,
+            price-per-night: price-per-night,
+            active: true,
+            created-at: stacks-block-height
+        })
+        
+        (map-set listing-pricing-rules listing-id (unwrap! (as-max-len? (append current-rules rule-id) u20) err-invalid-amount))
+        (var-set next-pricing-rule-id (+ rule-id u1))
+        (ok rule-id)
+    )
+)
+
+(define-public (toggle-pricing-rule (rule-id uint))
+    (let ((rule (unwrap! (map-get? pricing-rules rule-id) err-pricing-rule-not-found)))
+        (let ((listing (unwrap! (map-get? listings (get listing-id rule)) err-listing-not-found)))
+            (asserts! (is-eq (get host listing) tx-sender) err-not-authorized)
+            (map-set pricing-rules rule-id (merge rule {active: (not (get active rule))}))
+            (ok true)
+        )
+    )
+)
+
+(define-public (remove-pricing-rule (rule-id uint))
+    (let ((rule (unwrap! (map-get? pricing-rules rule-id) err-pricing-rule-not-found)))
+        (let ((listing (unwrap! (map-get? listings (get listing-id rule)) err-listing-not-found)))
+            (asserts! (is-eq (get host listing) tx-sender) err-not-authorized)
+            (map-set pricing-rules rule-id (merge rule {active: false}))
+            (ok true)
+        )
+    )
+)
+
+(define-private (get-dynamic-pricing (listing-id uint) (check-in uint) (check-out uint))
+    (let (
+        (listing (unwrap-panic (map-get? listings listing-id)))
+        (base-price (get price-per-night listing))
+        (pricing-rules-ids (default-to (list) (map-get? listing-pricing-rules listing-id)))
+        (result (fold calculate-weighted-price pricing-rules-ids {total-price: u0, total-nights: u0, check-in: check-in, check-out: check-out, base-price: base-price, listing-id: listing-id}))
+        (total-nights (- check-out check-in))
+    )
+        (if (> (get total-nights result) u0)
+            (/ (get total-price result) (get total-nights result))
+            base-price
+        )
+    )
+)
+
+(define-private (calculate-weighted-price (rule-id uint) (acc {total-price: uint, total-nights: uint, check-in: uint, check-out: uint, base-price: uint, listing-id: uint}))
+    (match (map-get? pricing-rules rule-id)
+        rule (if (and 
+                    (get active rule)
+                    (is-eq (get listing-id rule) (get listing-id acc))
+                    (< (get start-date rule) (get check-out acc))
+                    (> (get end-date rule) (get check-in acc))
+                 )
+                 (let (
+                    (overlap-start (if (> (get start-date rule) (get check-in acc)) (get start-date rule) (get check-in acc)))
+                    (overlap-end (if (< (get end-date rule) (get check-out acc)) (get end-date rule) (get check-out acc)))
+                    (overlap-nights (- overlap-end overlap-start))
+                 )
+                    {
+                        total-price: (+ (get total-price acc) (* overlap-nights (get price-per-night rule))),
+                        total-nights: (+ (get total-nights acc) overlap-nights),
+                        check-in: (get check-in acc),
+                        check-out: (get check-out acc),
+                        base-price: (get base-price acc),
+                        listing-id: (get listing-id acc)
+                    }
+                 )
+                 acc
+              )
+        acc
+    )
+)
+
+(define-read-only (get-pricing-rule (rule-id uint))
+    (map-get? pricing-rules rule-id)
+)
+
+(define-read-only (get-listing-pricing-rules (listing-id uint))
+    (map-get? listing-pricing-rules listing-id)
+)
+
+(define-read-only (get-next-pricing-rule-id)
+    (var-get next-pricing-rule-id)
+)
+
+(define-read-only (calculate-dynamic-booking-cost (listing-id uint) (check-in uint) (check-out uint))
+    (let (
+        (listing (unwrap! (map-get? listings listing-id) err-listing-not-found))
+        (nights (- check-out check-in))
+        (dynamic-price (get-dynamic-pricing listing-id check-in check-out))
+        (total-amount (* nights dynamic-price))
+        (platform-fee (/ (* total-amount (var-get platform-fee-rate)) u10000))
+    )
+        (ok {
+            nights: nights,
+            price-per-night: dynamic-price,
+            total-amount: total-amount,
+            platform-fee: platform-fee,
+            grand-total: (+ total-amount platform-fee)
+        })
     )
 )
