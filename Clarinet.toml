@@ -1,0 +1,23 @@
+[project]
+name = 'StayChain---A-Decentralized-Rental-Booking-Protocol'
+description = ''
+authors = []
+telemetry = true
+cache_dir = '.\.cache'
+requirements = []
+[contracts.StayChain---A-Decentralized-Rental-Booking-Protocol]
+path = 'contracts/StayChain---A-Decentralized-Rental-Booking-Protocol.clar'
+clarity_version = 3
+epoch = 3.1
+[repl.analysis]
+passes = ['check_checker']
+
+[repl.analysis.check_checker]
+strict = false
+trusted_sender = false
+trusted_caller = false
+callee_filter = false
+
+[repl.remote_data]
+enabled = false
+api_url = 'https://api.hiro.so'
