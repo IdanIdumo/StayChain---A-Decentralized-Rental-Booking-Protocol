@@ -85,6 +85,18 @@
         (ok true)
     )
 )
+(define-public (update-listing-details (listing-id uint) (new-title (string-ascii 100)) (new-metadata-uri (string-ascii 200)) (new-price-per-night uint))
+    (let ((listing (unwrap! (map-get? listings listing-id) err-listing-not-found)))
+        (asserts! (is-eq (get host listing) tx-sender) err-not-authorized)
+        (asserts! (> new-price-per-night u0) err-invalid-amount)
+        (map-set listings listing-id (merge listing {
+            title: new-title,
+            metadata-uri: new-metadata-uri,
+            price-per-night: new-price-per-night
+        }))
+        (ok true)
+    )
+)
 
 (define-public (book-listing (listing-id uint) (check-in uint) (check-out uint))
     (let (
