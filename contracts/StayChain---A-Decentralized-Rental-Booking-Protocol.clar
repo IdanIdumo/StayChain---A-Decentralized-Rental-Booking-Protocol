@@ -110,9 +110,10 @@
         (asserts! (get available listing) err-listing-unavailable)
         (asserts! (> nights u0) err-invalid-amount)
         (asserts! (not (is-eq tx-sender (get host listing))) err-not-authorized)
-        
+        (asserts! (not (is-booking-in-blackout listing-id check-in check-out)) err-listing-unavailable)
+
         (try! (stx-transfer? (+ total-amount platform-fee) tx-sender (as-contract tx-sender)))
-        
+
         (map-set bookings booking-id {
             listing-id: listing-id,
             guest: tx-sender,
@@ -123,7 +124,7 @@
             status: "pending",
             created-at: stacks-block-height
         })
-        
+
         (map-set escrowed-funds booking-id total-amount)
         (var-set next-booking-id (+ booking-id u1))
         (ok booking-id)
@@ -358,3 +359,54 @@
         })
     )
 )
+
+(define-map listing-blackout-dates uint (list 10 {start-date: uint, end-date: uint}))
+
+(define-public (add-blackout-date (listing-id uint) (start-date uint) (end-date uint))
+    (let (
+        (listing (unwrap! (map-get? listings listing-id) err-listing-not-found))
+        (current-blackouts (default-to (list) (map-get? listing-blackout-dates listing-id)))
+    )
+        (asserts! (is-eq (get host listing) tx-sender) err-not-authorized)
+        (asserts! (< start-date end-date) err-invalid-date-range)
+        (asserts! (< (len current-blackouts) u10) err-invalid-amount)
+        (map-set listing-blackout-dates listing-id (unwrap! (as-max-len? (append current-blackouts {start-date: start-date, end-date: end-date}) u10) err-invalid-amount))
+        (ok true)
+    )
+)
+
+(define-public (remove-blackout-date (listing-id uint) (index uint))
+    (let (
+        (listing (unwrap! (map-get? listings listing-id) err-listing-not-found))
+        (current-blackouts (default-to (list) (map-get? listing-blackout-dates listing-id)))
+    )
+        (asserts! (is-eq (get host listing) tx-sender) err-not-authorized)
+        (asserts! (< index (len current-blackouts)) err-invalid-amount)
+        (let ((new-blackouts (unwrap! (as-max-len? (append (take current-blackouts index) (drop current-blackouts (+ index u1))) u10) err-invalid-amount)))
+            (map-set listing-blackout-dates listing-id new-blackouts)
+            (ok true)
+        )
+    )
+)
+
+(define-private (is-date-range-overlapping (start1 uint) (end1 uint) (start2 uint) (end2 uint))
+    (or (and (<= start1 start2) (< start2 end1))
+        (and (< start1 start2) (<= start2 end1))
+        (and (<= start2 start1) (< start1 end2))
+        (and (< start2 start1) (<= start1 end2))
+    )
+)
+
+(define-private (is-booking-in-blackout (listing-id uint) (check-in uint) (check-out uint))
+    (let ((blackouts (default-to (list) (map-get? listing-blackout-dates listing-id))))
+        (fold check-blackout-overlap blackouts {acc: false, check-in: check-in, check-out: check-out})
+    )
+)
+
+(define-private (check-blackout-overlap (blackout {start-date: uint, end-date: uint}) (state {acc: bool, check-in: uint, check-out: uint}))
+    (let ((overlap (is-date-range-overlapping (get start-date blackout) (get end-date blackout) (get check-in state) (get check-out state))))
+        {acc: (or (get acc state) overlap), check-in: (get check-in state), check-out: (get check-out state)}
+    )
+)
+
+
