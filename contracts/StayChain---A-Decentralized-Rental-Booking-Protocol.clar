@@ -409,4 +409,67 @@
     )
 )
 
+(define-constant err-dispute-not-found (err u113))
+(define-constant err-dispute-already-resolved (err u114))
+(define-constant err-not-booking-party (err u115))
+(define-constant err-invalid-dispute-status (err u116))
+
+(define-data-var next-dispute-id uint u1)
+
+(define-map disputes uint {
+    booking-id: uint,
+    raiser: principal,
+    reason: (string-ascii 200),
+    status: (string-ascii 20),
+    resolution: (optional (string-ascii 200)),
+    created-at: uint
+})
+
+(define-public (raise-dispute (booking-id uint) (reason (string-ascii 200)))
+    (let ((booking (unwrap! (map-get? bookings booking-id) err-booking-not-found))
+          (dispute-id (var-get next-dispute-id)))
+        (asserts! (or (is-eq tx-sender (get guest booking)) (is-eq tx-sender (get host booking))) err-not-booking-party)
+        (asserts! (is-eq (get status booking) "confirmed") err-booking-not-active)
+        (map-set disputes dispute-id {
+            booking-id: booking-id,
+            raiser: tx-sender,
+            reason: reason,
+            status: "open",
+            resolution: none,
+            created-at: stacks-block-height
+        })
+        (var-set next-dispute-id (+ dispute-id u1))
+        (ok dispute-id)
+    )
+)
+
+(define-public (resolve-dispute (dispute-id uint) (resolution (string-ascii 200)) (refund-guest uint) (pay-host uint))
+    (let ((dispute (unwrap! (map-get? disputes dispute-id) err-dispute-not-found))
+          (booking (unwrap! (map-get? bookings (get booking-id dispute)) err-booking-not-found))
+          (escrowed-amount (default-to u0 (map-get? escrowed-funds (get booking-id dispute)))))
+        (asserts! (is-eq tx-sender contract-owner) err-not-authorized)
+        (asserts! (is-eq (get status dispute) "open") err-dispute-already-resolved)
+        (asserts! (<= (+ refund-guest pay-host) escrowed-amount) err-insufficient-payment)
+        (if (> refund-guest u0)
+            (try! (as-contract (stx-transfer? refund-guest tx-sender (get guest booking))))
+            true
+        )
+        (if (> pay-host u0)
+            (try! (as-contract (stx-transfer? pay-host tx-sender (get host booking))))
+            true
+        )
+        (map-set escrowed-funds (get booking-id dispute) (- escrowed-amount (+ refund-guest pay-host)))
+        (map-set disputes dispute-id (merge dispute {status: "resolved", resolution: (some resolution)}))
+        (ok true)
+    )
+)
+
+(define-read-only (get-dispute (dispute-id uint))
+    (map-get? disputes dispute-id)
+)
+
+(define-read-only (get-next-dispute-id)
+    (var-get next-dispute-id)
+)
+
 
